@@ -1,30 +1,27 @@
-// Works in both CommonJS and ESM (.ts module type follows package.json);
-// getBuiltinModule exists since Node 22.3, require is the fallback.
-const fs = process.getBuiltinModule ? process.getBuiltinModule('fs') : require('fs');
-const buf = fs.readFileSync(process.argv[2]);
-const out = [];
-const NL = Buffer.from('\n');
+import { readFileSync } from 'node:fs';
+
+// Keep only lines that parse as a JSON object (not array / null / scalar).
+// Input is file argv[2] if given, else stdin. Kept lines are emitted as
+// their original bytes and always end with \n: a CRLF stays CRLF, and a
+// final kept line without a newline gains one.
+const buf: Buffer = readFileSync(process.argv[2] ?? 0);
+const kept: Buffer[] = [];
+
 let start = 0;
-while (start <= buf.length) {
-  let end = buf.indexOf(10, start);
-  if (end === -1) end = buf.length;
-  if (end > start) {
-    // Cheap prefilter: a JSON object, ignoring surrounding whitespace,
-    // must start with '{' and end with '}'. Anything else is discarded
-    // without paying for JSON.parse. Candidates are fully validated.
-    let a = start, b = end - 1;
-    while (a <= b && (buf[a] === 32 || buf[a] === 9 || buf[a] === 13)) a++;
-    while (b >= a && (buf[b] === 32 || buf[b] === 9 || buf[b] === 13)) b--;
-    if (a <= b && buf[a] === 123 && buf[b] === 125) {
-      try {
-        const v = JSON.parse(buf.toString('utf8', start, end));
-        if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
-          out.push(buf.subarray(start, end), NL);
-        }
-      } catch {}
+while (start < buf.length) {
+  const nl: number = buf.indexOf(0x0a, start);
+  const end: number = nl === -1 ? buf.length : nl + 1; // segment incl. LF
+  const segment: Buffer = buf.subarray(start, end);
+  try {
+    const value: unknown = JSON.parse(segment.toString('utf8'));
+    if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+      kept.push(segment);
+      if (segment[segment.length - 1] !== 0x0a) kept.push(Buffer.from('\n'));
     }
+  } catch {
+    // not JSON: drop the line
   }
-  if (end === buf.length) break;
-  start = end + 1;
+  start = end;
 }
-if (out.length) process.stdout.write(Buffer.concat(out));
+
+process.stdout.write(Buffer.concat(kept));
